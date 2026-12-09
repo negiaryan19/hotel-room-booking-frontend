@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'; import api from '../api';
 const blank = { roomNumber: '', roomType: 'Single', capacity: 1, price: '', isAvailable: true };
 export default function ManageRooms() {
   const [rooms, setRooms] = useState([]); const [form, setForm] = useState(blank); const [editing, setEditing] = useState(null); const [message, setMessage] = useState('');
-  const load = () => api.get('/rooms').then(r => setRooms(r.data)).catch(e => setMessage(e.response?.data?.message || 'Could not load rooms')); useEffect(load, []);
+  const load = () => api.get('/rooms').then(r => setRooms(r.data)).catch(e => setMessage(e.response?.data?.message || 'Could not load rooms')); useEffect(() => { load(); }, []);
   const submit = async e => { e.preventDefault(); setMessage(''); try { editing ? await api.put(`/rooms/${editing}`, form) : await api.post('/rooms', form); setEditing(null); setForm(blank); load(); } catch (error) { setMessage(error.response?.data?.message || 'Could not save room'); } };
   const edit = room => { setEditing(room._id); setForm({ roomNumber: room.roomNumber, roomType: room.roomType, capacity: room.capacity, price: room.price, isAvailable: room.isAvailable }); window.scrollTo(0, 0); };
   const remove = async id => { if (!window.confirm('Delete this room?')) return; try { await api.delete(`/rooms/${id}`); load(); } catch (e) { setMessage(e.response?.data?.message || 'Could not delete room'); } };
