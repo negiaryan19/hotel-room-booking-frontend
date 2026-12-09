@@ -1,3 +1,0 @@
-import { useEffect, useState } from 'react'; import api from '../api'; import RoomCard from '../components/RoomCard';
-export default function Rooms() { const [rooms, setRooms] = useState([]); const [message, setMessage] = useState('Loading rooms...'); useEffect(() => { api.get('/rooms').then(({ data }) => { setRooms(data); setMessage(data.length ? '' : 'No rooms have been added yet.'); }).catch(e => setMessage(e.response?.data?.message || 'Could not load rooms')); }, []); return <main className="container"><h1>Hostel Rooms</h1>{message && <p>{message}</p>}<section className="grid">{rooms.map(room => <RoomCard key={room._id} room={room}/>)}</section></main>; }
-
