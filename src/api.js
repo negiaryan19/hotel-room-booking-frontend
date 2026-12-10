@@ -2,8 +2,12 @@ import axios from 'axios';
 import { useEffect, useState } from 'react';
 
 export const sessionKey = 'hostel-session';
+const defaultApiUrl = import.meta.env.PROD
+  ? 'https://hotel-room-booking-backend-gmd5.onrender.com/api'
+  : 'http://localhost:5001/api';
+
 export const api = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || 'http://localhost:5001/api',
+  baseURL: import.meta.env.VITE_API_URL || defaultApiUrl,
   timeout: 12000
 });
 
