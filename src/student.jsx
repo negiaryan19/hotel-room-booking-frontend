@@ -28,7 +28,7 @@ export function Home({ user }) {
         <div className="actions">
           <Link className="button cta" to="/rooms">Browse rooms <span aria-hidden="true">→</span></Link>
           {!user && <Link className="button secondary" to="/login">Sign in</Link>}
-          {user?.role === 'student' && <Link className="button secondary" to="/my-bookings">My bookings</Link>}
+          {user?.role === 'student' && <Link className="button secondary" to="/dashboard">User dashboard</Link>}
           {user?.role === 'admin' && <Link className="button secondary" to="/admin">Admin dashboard</Link>}
         </div>
       </div>
@@ -91,7 +91,7 @@ export function AccountForm({ register = false, onSignIn }) {
         navigate('/login', { state: { created: true, from: state?.from } });
       } else {
         onSignIn(data);
-        const destination = state?.from?.startsWith('/rooms/') ? state.from : '/rooms';
+        const destination = state?.from?.startsWith('/rooms/') ? state.from : '/dashboard';
         navigate(data.user.role === 'admin' ? '/admin' : destination, { replace: true });
       }
     } catch (requestError) {
@@ -462,16 +462,339 @@ export function BookingPage() {
 
 const BOOKING_STATUSES = ['all', 'pending', 'approved', 'rejected', 'cancelled'];
 
+function isoDateInput(value) {
+  return typeof value === 'string' ? value.slice(0, 10) : '';
+}
+
+function BookingEditForm({ booking, rooms = [], busy = false, onSave, onCancel }) {
+  const [roomId, setRoomId] = useState(booking.roomId?._id || '');
+  const [checkIn, setCheckIn] = useState(isoDateInput(booking.checkIn));
+  const [checkOut, setCheckOut] = useState(isoDateInput(booking.checkOut));
+  const [localError, setLocalError] = useState('');
+
+  const minCheckIn = today();
+  const minCheckOut = checkIn ? addDays(checkIn, 1) : addDays(minCheckIn, 1);
+
+  async function submit(event) {
+    event.preventDefault();
+    setLocalError('');
+    if (!checkIn || !checkOut || checkOut <= checkIn) {
+      setLocalError('Check-out date must be at least 1 night after check-in.');
+      return;
+    }
+    const payload = { checkIn, checkOut };
+    if (roomId) payload.roomId = roomId;
+    await onSave(booking._id, payload);
+  }
+
+  return (
+    <form className="inline-edit-box" onSubmit={submit}>
+      <Feedback error={localError} />
+      <div className="inline-edit-grid">
+        {rooms.length > 0 && (
+          <label>
+            Room
+            <select value={roomId} onChange={event => setRoomId(event.target.value)} required>
+              {rooms.map(room => (
+                <option key={room._id} value={room._id}>
+                  Room {room.roomNumber} ({room.roomType} · {priceLabel(room.price)}/night)
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <label>
+          Check-in
+          <input
+            type="date"
+            min={minCheckIn}
+            value={checkIn}
+            onChange={event => {
+              const next = event.target.value;
+              setCheckIn(next);
+              if (checkOut && next && checkOut <= next) setCheckOut('');
+            }}
+            required
+          />
+        </label>
+        <label>
+          Check-out
+          <input
+            type="date"
+            min={minCheckOut}
+            value={checkOut}
+            onChange={event => setCheckOut(event.target.value)}
+            required
+          />
+        </label>
+        <div className="actions">
+          <button className="cta" disabled={busy}>{busy ? 'Saving…' : 'Save dates'}</button>
+          <button type="button" className="secondary" disabled={busy} onClick={onCancel}>Cancel</button>
+        </div>
+      </div>
+    </form>
+  );
+}
+
+export function UserDashboard({ user }) {
+  const roomsResult = useApi('/rooms');
+  const bookingsResult = useApi('/bookings');
+  const [roomId, setRoomId] = useState('');
+  const [checkIn, setCheckIn] = useState('');
+  const [checkOut, setCheckOut] = useState('');
+  const [editingId, setEditingId] = useState('');
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+
+  const rooms = useMemo(() => (roomsResult.data || []).filter(room => room.isAvailable), [roomsResult.data]);
+  const bookings = bookingsResult.data || [];
+  const activeRoomId = roomId || rooms[0]?._id || '';
+  const selectedRoom = rooms.find(room => room._id === activeRoomId);
+  const minCheckIn = today();
+  const minCheckOut = checkIn ? addDays(checkIn, 1) : addDays(minCheckIn, 1);
+  const nights = diffNights(checkIn, checkOut);
+
+  const stats = useMemo(() => {
+    const counts = { pending: 0, approved: 0, rejected: 0, cancelled: 0 };
+    for (const item of bookings) {
+      if (counts[item.status] !== undefined) counts[item.status] += 1;
+    }
+    return counts;
+  }, [bookings]);
+
+  async function quickBook(event) {
+    event.preventDefault();
+    setError('');
+    setMessage('');
+    if (!activeRoomId) {
+      setError('Select an available room.');
+      return;
+    }
+    if (!checkIn || !checkOut || checkOut <= checkIn) {
+      setError('Check-out date must be at least 1 night after check-in.');
+      return;
+    }
+    setBusy('create');
+    try {
+      await api.post('/bookings', { roomId: activeRoomId, checkIn, checkOut });
+      setCheckIn('');
+      setCheckOut('');
+      setMessage('Booking request submitted.');
+      bookingsResult.reload();
+    } catch (requestError) {
+      setError(errorMessage(requestError));
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function saveDates(bookingId, payload) {
+    setError('');
+    setMessage('');
+    setBusy(bookingId);
+    try {
+      await api.put('/bookings/' + bookingId, payload);
+      setEditingId('');
+      setMessage('Booking updated.');
+      bookingsResult.reload();
+    } catch (requestError) {
+      setError(errorMessage(requestError));
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function cancelStay(bookingId) {
+    setError('');
+    setMessage('');
+    setBusy(bookingId);
+    try {
+      await api.delete('/bookings/' + bookingId);
+      if (editingId === bookingId) setEditingId('');
+      setMessage('Booking cancelled.');
+      bookingsResult.reload();
+    } catch (requestError) {
+      setError(errorMessage(requestError));
+    } finally {
+      setBusy('');
+    }
+  }
+
+  return <>
+    <div className="page-head">
+      <div>
+        <p className="eyebrow">Student Workspace</p>
+        <h1>Welcome, {user?.name}</h1>
+        <p className="muted" style={{ marginBottom: 0 }}>
+          Create room requests, edit pending dates, cancel bookings, or manage your account.
+        </p>
+      </div>
+      <div className="actions">
+        <Link className="button cta" to="/rooms">Browse rooms</Link>
+        <Link className="button secondary" to="/my-bookings">All my bookings</Link>
+        <Link className="button secondary" to="/profile">Edit profile</Link>
+      </div>
+    </div>
+
+    {message && <p className="message success" role="status">{message}</p>}
+    <Feedback
+      error={error || roomsResult.error || bookingsResult.error}
+      loading={roomsResult.loading || bookingsResult.loading}
+    />
+
+    <div className="metric-grid">
+      <TiltCard as="article" className="panel">
+        <p className="eyebrow">Available Rooms</p>
+        <p className="metric-value">{roomsResult.data ? rooms.length : '—'}</p>
+        <p className="muted">Open hostel rooms ready for stay requests</p>
+        <Link className="button secondary" to="/rooms">Explore catalog</Link>
+      </TiltCard>
+      <TiltCard as="article" className="panel">
+        <p className="eyebrow">Pending Requests</p>
+        <p className="metric-value">{bookingsResult.data ? stats.pending : '—'}</p>
+        <p className="muted">Can be edited or cancelled before approval</p>
+        <Link className="button secondary" to="/my-bookings">Manage requests</Link>
+      </TiltCard>
+      <TiltCard as="article" className="panel">
+        <p className="eyebrow">Approved Stays</p>
+        <p className="metric-value">{bookingsResult.data ? stats.approved : '—'}</p>
+        <p className="muted">{stats.cancelled + stats.rejected} cancelled or rejected</p>
+        <Link className="button secondary" to="/profile">Profile &amp; account</Link>
+      </TiltCard>
+    </div>
+
+    <div className="manage-layout">
+      <section className="panel">
+        <h2>Quick booking request</h2>
+        <form onSubmit={quickBook}>
+          <label>
+            Room
+            <select value={activeRoomId} onChange={event => setRoomId(event.target.value)} required>
+              {rooms.map(room => (
+                <option key={room._id} value={room._id}>
+                  Room {room.roomNumber} · {room.roomType} ({priceLabel(room.price)}/night)
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Check-in date
+            <input
+              type="date"
+              min={minCheckIn}
+              value={checkIn}
+              onChange={event => {
+                const next = event.target.value;
+                setCheckIn(next);
+                if (checkOut && next && checkOut <= next) setCheckOut('');
+              }}
+              required
+            />
+          </label>
+          <label>
+            Check-out date
+            <input
+              type="date"
+              min={minCheckOut}
+              value={checkOut}
+              onChange={event => setCheckOut(event.target.value)}
+              required
+            />
+          </label>
+          {selectedRoom && (
+            <p className="muted">
+              {nights > 0
+                ? `${nights} ${nights === 1 ? 'night' : 'nights'} · Estimated ${priceLabel(nights * selectedRoom.price)}`
+                : `Rate: ${priceLabel(selectedRoom.price)}/night`}
+            </p>
+          )}
+          <button className="cta" disabled={busy === 'create' || rooms.length === 0}>
+            {busy === 'create' ? 'Submitting…' : 'Submit booking request'}
+          </button>
+        </form>
+      </section>
+
+      <section>
+        <div className="page-head" style={{ marginBottom: '0.5rem' }}>
+          <h2 style={{ marginBottom: 0 }}>Recent bookings</h2>
+          {bookings.length > 0 && <span className="stat-pill">{bookings.length} total</span>}
+        </div>
+        {!bookingsResult.loading && bookings.length === 0 && (
+          <p className="panel">No bookings yet. Use the form on the left or browse rooms to book a stay.</p>
+        )}
+        <div className="stack">
+          {bookings.slice(0, 5).map(booking => {
+            const stayNights = diffNights(booking.checkIn, booking.checkOut);
+            return (
+              <article className="panel booking-row" key={booking._id}>
+                <div>
+                  <div className="actions" style={{ marginBottom: '0.25rem' }}>
+                    <h3 style={{ marginBottom: 0 }}>Room {booking.roomId?.roomNumber || booking.roomNumber || 'Unknown'}</h3>
+                    {booking.roomId?.roomType && <span className="meta-chip">{booking.roomId.roomType}</span>}
+                  </div>
+                  <p>
+                    {dateLabel(booking.checkIn)} – {dateLabel(booking.checkOut)}
+                    {stayNights > 0 && <> · <strong>{stayNights} {stayNights === 1 ? 'night' : 'nights'}</strong></>}
+                  </p>
+                </div>
+                <div className="actions">
+                  <span className={'status ' + booking.status}>{booking.status}</span>
+                  <Link className="button secondary" to={'/bookings/' + booking._id}>Details</Link>
+                  {booking.status === 'pending' && (
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={Boolean(busy)}
+                      onClick={() => setEditingId(editingId === booking._id ? '' : booking._id)}
+                    >
+                      {editingId === booking._id ? 'Close edit' : 'Edit dates'}
+                    </button>
+                  )}
+                  {['pending', 'approved'].includes(booking.status) && (
+                    <ConfirmAction
+                      label="Cancel"
+                      promptText="Cancel this stay?"
+                      confirmText="Yes, cancel"
+                      busy={busy === booking._id}
+                      onConfirm={() => cancelStay(booking._id)}
+                    />
+                  )}
+                </div>
+                {editingId === booking._id && (
+                  <BookingEditForm
+                    booking={booking}
+                    rooms={rooms}
+                    busy={busy === booking._id}
+                    onSave={saveDates}
+                    onCancel={() => setEditingId('')}
+                  />
+                )}
+              </article>
+            );
+          })}
+        </div>
+      </section>
+    </div>
+  </>;
+}
+
 export function Bookings({ admin = false }) {
   const result = useApi('/bookings');
+  const roomsResult = useApi('/rooms');
   const { state } = useLocation();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState('');
+  const [editingId, setEditingId] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [search, setSearch] = useState('');
 
   const bookings = result.data || [];
+  const availableRooms = useMemo(
+    () => (roomsResult.data || []).filter(room => room.isAvailable),
+    [roomsResult.data]
+  );
 
   const counts = useMemo(() => {
     const map = { all: bookings.length, pending: 0, approved: 0, rejected: 0, cancelled: 0 };
@@ -497,9 +820,32 @@ export function Bookings({ admin = false }) {
     setMessage('');
     setBusy(booking._id);
     try {
-      if (status === 'cancelled') await api.delete('/bookings/' + booking._id);
-      else await api.patch('/bookings/' + booking._id + '/status', { status });
-      setMessage('Booking ' + status + '.');
+      if (status === 'deleted') {
+        await api.delete('/bookings/' + booking._id);
+        setMessage('Booking deleted.');
+      } else if (status === 'cancelled') {
+        await api.delete('/bookings/' + booking._id);
+        setMessage('Booking cancelled.');
+      } else {
+        await api.patch('/bookings/' + booking._id + '/status', { status });
+        setMessage('Booking ' + status + '.');
+      }
+      result.reload();
+    } catch (requestError) {
+      setError(errorMessage(requestError));
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function saveDates(bookingId, payload) {
+    setError('');
+    setMessage('');
+    setBusy(bookingId);
+    try {
+      await api.put('/bookings/' + bookingId, payload);
+      setEditingId('');
+      setMessage('Booking updated.');
       result.reload();
     } catch (requestError) {
       setError(errorMessage(requestError));
@@ -580,19 +926,38 @@ export function Bookings({ admin = false }) {
             <div className="actions">
               <span className={'status ' + booking.status}>{booking.status}</span>
               <Link className="button secondary" to={'/bookings/' + booking._id}>Details</Link>
-              {admin && booking.status === 'pending' && <>
-                <button className="success-btn" disabled={Boolean(busy)} onClick={() => change(booking, 'approved')}>
-                  {busy === booking._id ? 'Saving…' : 'Approve'}
-                </button>
+              {admin && <>
+                {booking.status === 'pending' && <>
+                  <button className="success-btn" disabled={Boolean(busy)} onClick={() => change(booking, 'approved')}>
+                    {busy === booking._id ? 'Saving…' : 'Approve'}
+                  </button>
+                  <ConfirmAction
+                    label="Reject"
+                    promptText="Reject request?"
+                    confirmText="Yes, reject"
+                    cancelText="Back"
+                    busy={busy === booking._id}
+                    onConfirm={() => change(booking, 'rejected')}
+                  />
+                </>}
                 <ConfirmAction
-                  label="Reject"
-                  promptText="Reject request?"
-                  confirmText="Yes, reject"
-                  cancelText="Back"
+                  label="Delete"
+                  promptText="Delete record?"
+                  confirmText="Yes, delete"
                   busy={busy === booking._id}
-                  onConfirm={() => change(booking, 'rejected')}
+                  onConfirm={() => change(booking, 'deleted')}
                 />
               </>}
+              {!admin && booking.status === 'pending' && (
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={Boolean(busy)}
+                  onClick={() => setEditingId(editingId === booking._id ? '' : booking._id)}
+                >
+                  {editingId === booking._id ? 'Close edit' : 'Edit dates'}
+                </button>
+              )}
               {!admin && ['pending', 'approved'].includes(booking.status) && (
                 <ConfirmAction
                   label="Cancel booking"
@@ -603,6 +968,15 @@ export function Bookings({ admin = false }) {
                 />
               )}
             </div>
+            {!admin && editingId === booking._id && (
+              <BookingEditForm
+                booking={booking}
+                rooms={availableRooms}
+                busy={busy === booking._id}
+                onSave={saveDates}
+                onCancel={() => setEditingId('')}
+              />
+            )}
           </article>
         );
       })}
@@ -612,22 +986,50 @@ export function Bookings({ admin = false }) {
 
 export function BookingDetails({ user }) {
   const { id } = useParams();
+  const navigate = useNavigate();
   const result = useApi('/bookings/' + id);
+  const roomsResult = useApi('/rooms');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [message, setMessage] = useState('');
   const booking = result.data;
   const isAdmin = user?.role === 'admin';
   const nights = booking ? diffNights(booking.checkIn, booking.checkOut) : 0;
+  const availableRooms = useMemo(
+    () => (roomsResult.data || []).filter(room => room.isAvailable),
+    [roomsResult.data]
+  );
 
   async function updateBooking(status) {
     setError('');
     setMessage('');
     setBusy(true);
     try {
+      if (status === 'deleted') {
+        await api.delete('/bookings/' + id);
+        navigate('/admin/bookings', { replace: true });
+        return;
+      }
       if (status === 'cancelled') await api.delete('/bookings/' + id);
       else await api.patch('/bookings/' + id + '/status', { status });
       setMessage(`Booking ${status}.`);
+      result.reload();
+    } catch (requestError) {
+      setError(errorMessage(requestError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveDates(bookingId, payload) {
+    setError('');
+    setMessage('');
+    setBusy(true);
+    try {
+      await api.put('/bookings/' + bookingId, payload);
+      setEditing(false);
+      setMessage('Booking updated.');
       result.reload();
     } catch (requestError) {
       setError(errorMessage(requestError));
@@ -681,19 +1083,38 @@ export function BookingDetails({ user }) {
           {booking.roomId?._id && (
             <Link className="button secondary" to={'/rooms/' + booking.roomId._id}>View room details</Link>
           )}
-          {isAdmin && booking.status === 'pending' && <>
-            <button className="success-btn" disabled={busy} onClick={() => updateBooking('approved')}>
-              {busy ? 'Saving…' : 'Approve request'}
-            </button>
+          {isAdmin && <>
+            {booking.status === 'pending' && <>
+              <button className="success-btn" disabled={busy} onClick={() => updateBooking('approved')}>
+                {busy ? 'Saving…' : 'Approve request'}
+              </button>
+              <ConfirmAction
+                label="Reject request"
+                promptText="Confirm rejection?"
+                confirmText="Yes, reject"
+                cancelText="Back"
+                busy={busy}
+                onConfirm={() => updateBooking('rejected')}
+              />
+            </>}
             <ConfirmAction
-              label="Reject request"
-              promptText="Confirm rejection?"
-              confirmText="Yes, reject"
-              cancelText="Back"
+              label="Delete record"
+              promptText="Permanently delete?"
+              confirmText="Yes, delete"
               busy={busy}
-              onConfirm={() => updateBooking('rejected')}
+              onConfirm={() => updateBooking('deleted')}
             />
           </>}
+          {!isAdmin && booking.status === 'pending' && (
+            <button
+              type="button"
+              className="secondary"
+              disabled={busy}
+              onClick={() => setEditing(value => !value)}
+            >
+              {editing ? 'Close edit' : 'Edit dates'}
+            </button>
+          )}
           {!isAdmin && ['pending', 'approved'].includes(booking.status) && (
             <ConfirmAction
               label="Cancel booking"
@@ -704,6 +1125,15 @@ export function BookingDetails({ user }) {
             />
           )}
         </div>
+        {!isAdmin && editing && (
+          <BookingEditForm
+            booking={booking}
+            rooms={availableRooms}
+            busy={busy}
+            onSave={saveDates}
+            onCancel={() => setEditing(false)}
+          />
+        )}
       </section>
     )}
   </>;
@@ -759,14 +1189,60 @@ function AdminProfileSummary() {
   );
 }
 
-export function Profile({ user, onSignOut }) {
+export function Profile({ user, onUpdateUser, onSignOut }) {
+  const me = useApi('/users/me');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+
   if (!user) return null;
-  const initials = (user.name || 'U')
+  const activeUser = me.data || user;
+  const initials = (activeUser.name || 'U')
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, 2)
     .map(part => part[0].toUpperCase())
     .join('');
+
+  async function saveProfile(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    const password = String(values.get('password') || '');
+    const payload = {
+      name: String(values.get('name') || '').trim(),
+      email: String(values.get('email') || '').trim()
+    };
+    if (password) payload.password = password;
+
+    setError('');
+    setMessage('');
+    setBusy(true);
+    try {
+      const { data } = await api.put('/users/me', payload);
+      onUpdateUser?.(data.user);
+      setMessage('Profile updated.');
+      me.reload();
+      form.password.value = '';
+    } catch (requestError) {
+      setError(errorMessage(requestError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteAccount() {
+    setError('');
+    setMessage('');
+    setBusy(true);
+    try {
+      await api.delete('/users/me');
+      onSignOut();
+    } catch (requestError) {
+      setError(errorMessage(requestError));
+      setBusy(false);
+    }
+  }
 
   return <>
     <p className="eyebrow">Account Settings</p>
@@ -775,14 +1251,50 @@ export function Profile({ user, onSignOut }) {
       <div className="profile-avatar-lg" aria-hidden="true">{initials}</div>
       <div style={{ flex: 1 }}>
         <div className="actions" style={{ marginBottom: '0.25rem' }}>
-          <h2 style={{ marginBottom: 0 }}>{user.name}</h2>
-          <span className={`role-pill ${user.role || 'student'}`}>{user.role}</span>
+          <h2 style={{ marginBottom: 0 }}>{activeUser.name}</h2>
+          <span className={`role-pill ${activeUser.role || 'student'}`}>{activeUser.role}</span>
         </div>
-        <p className="muted" style={{ marginBottom: 0 }}>{user.email}</p>
+        <p className="muted" style={{ marginBottom: 0 }}>{activeUser.email}</p>
       </div>
-      <button type="button" className="danger" onClick={onSignOut}>Sign out</button>
+      <div className="actions">
+        <button type="button" className="secondary" disabled={busy} onClick={onSignOut}>Sign out</button>
+        <ConfirmAction
+          label="Delete account"
+          promptText="Permanently delete account?"
+          confirmText="Yes, delete"
+          busy={busy}
+          onConfirm={deleteAccount}
+        />
+      </div>
     </section>
 
-    {user.role === 'admin' ? <AdminProfileSummary /> : <StudentProfileSummary />}
+    <div className="manage-layout">
+      <section className="panel">
+        <h2>Edit profile</h2>
+        {message && <p className="message success" role="status">{message}</p>}
+        <Feedback error={error || me.error} />
+        <form key={`${activeUser.name}-${activeUser.email}`} onSubmit={saveProfile}>
+          <label>
+            Full name
+            <input name="name" maxLength={100} defaultValue={activeUser.name} required />
+          </label>
+          <label>
+            Email
+            <input name="email" type="email" defaultValue={activeUser.email} required />
+          </label>
+          <label>
+            New password (optional)
+            <input name="password" type="password" minLength={8} maxLength={72} placeholder="Leave blank to keep current" />
+          </label>
+          <button className="cta" disabled={busy}>
+            {busy ? 'Saving…' : 'Save changes'}
+          </button>
+        </form>
+      </section>
+
+      <div>
+        {activeUser.role === 'admin' ? <AdminProfileSummary /> : <StudentProfileSummary />}
+      </div>
+    </div>
   </>;
 }

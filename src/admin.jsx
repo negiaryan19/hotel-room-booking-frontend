@@ -6,14 +6,18 @@ import { ConfirmAction, dateLabel, diffNights, Feedback, priceLabel, TiltCard } 
 export function Dashboard() {
   const rooms = useApi('/rooms');
   const bookings = useApi('/bookings');
+  const users = useApi('/users');
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
 
   const roomList = rooms.data || [];
   const bookingList = bookings.data || [];
+  const userList = users.data || [];
   const availableRooms = roomList.filter(room => room.isAvailable).length;
   const unavailableRooms = roomList.length - availableRooms;
+  const studentCount = userList.filter(item => item.role === 'student').length;
+  const adminCount = userList.length - studentCount;
 
   const stats = useMemo(() => {
     const counts = { pending: 0, approved: 0, rejected: 0, cancelled: 0 };
@@ -52,11 +56,15 @@ export function Dashboard() {
       <div className="actions">
         <Link className="button cta" to="/admin/rooms">Manage rooms</Link>
         <Link className="button secondary" to="/admin/bookings">All bookings</Link>
+        <Link className="button secondary" to="/admin/users">Manage users</Link>
       </div>
     </div>
 
     {message && <p className="message success" role="status">{message}</p>}
-    <Feedback error={error || rooms.error || bookings.error} loading={rooms.loading || bookings.loading} />
+    <Feedback
+      error={error || rooms.error || bookings.error || users.error}
+      loading={rooms.loading || bookings.loading || users.loading}
+    />
 
     <div className="metric-grid">
       <TiltCard as="article" className="panel">
@@ -95,6 +103,18 @@ export function Dashboard() {
           </div>
         )}
         <Link className="button secondary" to="/admin/bookings">View history</Link>
+      </TiltCard>
+
+      <TiltCard as="article" className="panel">
+        <p className="eyebrow">User Accounts</p>
+        <p className="metric-value">{users.data ? userList.length : '—'}</p>
+        {users.data && (
+          <div className="room-meta" style={{ marginBottom: '0.9rem' }}>
+            <span className="meta-chip">{studentCount} students</span>
+            <span className="meta-chip">{adminCount} admins</span>
+          </div>
+        )}
+        <Link className="button secondary" to="/admin/users">Manage users</Link>
       </TiltCard>
     </div>
 
@@ -377,6 +397,224 @@ export function ManageRooms() {
                   busy={busy === room._id}
                   onConfirm={() => remove(room)}
                 />
+              </div>
+            </article>
+          ))}
+        </div>
+      </section>
+    </div>
+  </>;
+}
+
+export function ManageUsers({ currentUser }) {
+  const result = useApi('/users');
+  const [editing, setEditing] = useState(null);
+  const [formVersion, setFormVersion] = useState(0);
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const [search, setSearch] = useState('');
+  const [roleFilter, setRoleFilter] = useState('all');
+
+  const users = result.data || [];
+  const studentCount = users.filter(item => item.role === 'student').length;
+  const adminCount = users.length - studentCount;
+
+  const filteredUsers = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return users.filter(item => {
+      if (roleFilter !== 'all' && item.role !== roleFilter) return false;
+      if (query && !`${item.name} ${item.email} ${item.role}`.toLowerCase().includes(query)) return false;
+      return true;
+    });
+  }, [users, search, roleFilter]);
+
+  function choose(user) {
+    setEditing(user);
+    setError('');
+    setMessage('');
+    setFormVersion(value => value + 1);
+  }
+
+  async function save(event) {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    const password = String(values.get('password') || '');
+    const payload = {
+      name: String(values.get('name') || '').trim(),
+      email: String(values.get('email') || '').trim(),
+      role: String(values.get('role') || 'student')
+    };
+    if (password) payload.password = password;
+
+    setMessage('');
+    setError('');
+    setBusy('save');
+    try {
+      if (editing) await api.put('/users/' + editing._id, payload);
+      else await api.post('/users', payload);
+      choose(null);
+      setMessage(editing ? 'User updated.' : 'User created.');
+      result.reload();
+    } catch (requestError) {
+      setError(errorMessage(requestError));
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function remove(user) {
+    setMessage('');
+    setError('');
+    setBusy(user._id);
+    try {
+      await api.delete('/users/' + user._id);
+      if (editing?._id === user._id) choose(null);
+      setMessage('User deleted.');
+      result.reload();
+    } catch (requestError) {
+      setError(errorMessage(requestError));
+    } finally {
+      setBusy('');
+    }
+  }
+
+  return <>
+    <div className="page-head">
+      <div>
+        <p className="eyebrow">User CRUD</p>
+        <h1>Manage users</h1>
+      </div>
+      <div className="stats-strip">
+        <span className="stat-pill">{users.length} total</span>
+        <span className="stat-pill">{studentCount} students</span>
+        <span className="stat-pill">{adminCount} admins</span>
+      </div>
+    </div>
+
+    {message && <p className="message success" role="status">{message}</p>}
+    <Feedback error={error} />
+
+    <div className="manage-layout">
+      <section className="panel">
+        <h2>{editing ? 'Edit user ' + editing.name : 'Add a user'}</h2>
+        <form key={formVersion} onSubmit={save}>
+          <label>
+            Full name
+            <input name="name" maxLength={100} defaultValue={editing?.name} placeholder="Student or admin name" required />
+          </label>
+          <label>
+            Email
+            <input name="email" type="email" defaultValue={editing?.email} placeholder="user@example.com" required />
+          </label>
+          <label>
+            Role
+            <select name="role" defaultValue={editing?.role || 'student'}>
+              <option value="student">Student</option>
+              <option value="admin">Admin</option>
+            </select>
+          </label>
+          <label>
+            {editing ? 'New password (leave blank to keep current)' : 'Password'}
+            <input
+              name="password"
+              type="password"
+              minLength={editing ? undefined : 8}
+              maxLength={72}
+              required={!editing}
+              placeholder={editing ? 'Optional (8+ characters)' : 'At least 8 characters'}
+            />
+          </label>
+          <div className="actions">
+            <button className="cta" disabled={Boolean(busy)}>
+              {busy === 'save' ? 'Saving…' : editing ? 'Save changes' : 'Create user'}
+            </button>
+            {editing && (
+              <button type="button" className="secondary" disabled={Boolean(busy)} onClick={() => choose(null)}>
+                Cancel edit
+              </button>
+            )}
+          </div>
+        </form>
+      </section>
+
+      <section>
+        <div className="page-head" style={{ marginBottom: '0.5rem' }}>
+          <h2 style={{ marginBottom: 0 }}>User list</h2>
+        </div>
+
+        {users.length > 0 && <>
+          <div className="filter-tabs" role="tablist" aria-label="Filter users by role">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={roleFilter === 'all'}
+              className={`tab-btn ${roleFilter === 'all' ? 'active' : ''}`}
+              onClick={() => setRoleFilter('all')}
+            >
+              All ({users.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={roleFilter === 'student'}
+              className={`tab-btn ${roleFilter === 'student' ? 'active' : ''}`}
+              onClick={() => setRoleFilter('student')}
+            >
+              Students ({studentCount})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={roleFilter === 'admin'}
+              className={`tab-btn ${roleFilter === 'admin' ? 'active' : ''}`}
+              onClick={() => setRoleFilter('admin')}
+            >
+              Admins ({adminCount})
+            </button>
+          </div>
+          <label style={{ maxWidth: '320px', marginBottom: '1rem' }}>
+            Search users
+            <input
+              type="search"
+              placeholder="Search name or email…"
+              value={search}
+              onChange={event => setSearch(event.target.value)}
+            />
+          </label>
+        </>}
+
+        <Feedback {...result} />
+        {!result.loading && users.length === 0 && <p className="panel">No user accounts found.</p>}
+        {!result.loading && users.length > 0 && filteredUsers.length === 0 && (
+          <p className="panel">No users match your filter.</p>
+        )}
+
+        <div className="stack">
+          {filteredUsers.map(item => (
+            <article className="panel booking-row" key={item._id}>
+              <div>
+                <div className="actions" style={{ marginBottom: '0.3rem' }}>
+                  <h3 style={{ marginBottom: 0 }}>{item.name}</h3>
+                  <span className={`role-pill ${item.role}`}>{item.role}</span>
+                  {currentUser?.id === item.id && <span className="meta-chip">You</span>}
+                </div>
+                <p className="muted" style={{ marginBottom: 0 }}>{item.email}</p>
+              </div>
+              <div className="actions">
+                <button type="button" className="secondary" disabled={Boolean(busy)} onClick={() => choose(item)}>
+                  Edit
+                </button>
+                {currentUser?.id !== item.id && (
+                  <ConfirmAction
+                    label="Delete"
+                    promptText={`Delete ${item.name}?`}
+                    confirmText="Yes, delete"
+                    cancelText="Keep"
+                    busy={busy === item._id}
+                    onConfirm={() => remove(item)}
+                  />
+                )}
               </div>
             </article>
           ))}
